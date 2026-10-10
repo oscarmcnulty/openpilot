@@ -1,7 +1,8 @@
+import math
 import raylib_nb as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
-from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -16,6 +17,8 @@ CRUISE_DISABLED_CHAR = '–'
 @dataclass(frozen=True)
 class UIConfig:
   header_height: int = 300
+  border_size: int = 30
+  button_size: int = 192  # area of the big model status icon in the top right corner
   set_speed_width_metric: int = 200
   set_speed_width_imperial: int = 172
   set_speed_height: int = 204
@@ -63,6 +66,10 @@ class HudRenderer(Widget):
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
 
+    self._txt_chestnut: rl.Texture = gui_app.texture('icons_mici/chestnut.png', 96, 70)
+    self._txt_chestnut_green: rl.Texture = gui_app.texture('icons_mici/chestnut_green.png', 96, 70)
+    self._txt_chestnut_orange: rl.Texture = gui_app.texture('icons_mici/chestnut_orange.png', 120, 70)
+
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
     sm = ui_state.sm
@@ -103,6 +110,22 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_current_speed(rect)
+
+    self._draw_model_source(rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size, rect.y + UI_CONFIG.border_size)
+
+  def _draw_model_source(self, x: float, y: float) -> None:
+    """Big model status in the top right corner, for the whole drive: pulsing while loading, green
+    when the big model is driving, orange once it has failed and the small model took over."""
+    if ui_state.chestnut_state == ChestnutState.LOADING:
+      icon, opacity = self._txt_chestnut, 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0))
+    elif ui_state.chestnut_state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
+      icon, opacity = self._txt_chestnut_orange, 1.0
+    elif ui_state.chestnut_state == ChestnutState.ACTIVE:
+      icon, opacity = self._txt_chestnut_green, 1.0
+    else:
+      return
+    pos = rl.Vector2(x + (UI_CONFIG.button_size - icon.width) / 2, y)
+    rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity)))
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
