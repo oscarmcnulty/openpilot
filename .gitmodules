@@ -3,8 +3,8 @@
   url = ../../commaai/panda.git
 [submodule "opendbc"]
   path = opendbc_repo
-  url = ../../paper5590/opendbc.git
-  branch = master-cma
+  url = ../../oscarmcnulty/opendbc.git
+  branch = master-cma-rebase
 [submodule "msgq"]
   path = msgq_repo
   url = ../../commaai/msgq.git
