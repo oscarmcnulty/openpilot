@@ -7,8 +7,9 @@ On the Mac, from the openpilot repo root with the venv active:
   python -m openpilot.selfdrive.modeld.remote_model_server install    # launchd starts it when the comma is plugged in
   python -m openpilot.selfdrive.modeld.remote_model_server uninstall
 
-Defaults to tinygrad's METAL backend with FLOAT16, TC_OPT=2, BEAM=1 / JITBEAM=3 kernel search and JIT=2 (no graph batching, which
-modeld's SConscript also uses on METAL); override any of them in the environment. The model is compiled from
+Defaults to tinygrad's METAL backend with FLOAT16, TC_OPT=2, BEAM=1 / JITBEAM=3 kernel search, JIT=2 (no graph batching, which
+modeld's SConscript also uses on METAL) and HCQ_RUNTIME_DEV=CPU:CLANG on macOS (no libLLVM needed); override any of them in
+the environment. The model is compiled from
 the onnx on every start, the same way tinygrad's examples/openpilot/compile_onnx.py builds the device pickles.
 
 The onnx is the one the device pins (selfdrive/modeld/big_onnx.py), and the device sends it: its HELLO names the
@@ -28,12 +29,15 @@ attach. Logs go to ~/Library/Logs/openpilot-remote-model.log, and
 `launchctl print gui/$UID/ai.comma.openpilot.remote-model` shows the state.
 """
 import os
+import sys
 os.environ.setdefault('DEV', 'METAL')
 os.environ.setdefault('FLOAT16', '1')
 os.environ.setdefault('TC_OPT', '2')
 os.environ.setdefault('BEAM', '1')     # kernel search: light for everything, slow first compile, cached after
 os.environ.setdefault('JITBEAM', '3')  # and harder for the per-frame kernels captured by the JIT
 os.environ.setdefault('JIT', '2')      # METAL graph batching gives wrong outputs once input contents change, see modeld's SConscript
+if sys.platform == 'darwin':  # Apple's clang for the CPU helper runtime, else tinygrad needs Homebrew's libLLVM (as modeld's SConscript)
+  os.environ.setdefault('HCQ_RUNTIME_DEV', 'CPU:CLANG')
 
 import argparse
 import importlib
@@ -41,7 +45,6 @@ import base64
 import pickle
 import plistlib
 import subprocess
-import sys
 import time
 from pathlib import Path
 import numpy as np
