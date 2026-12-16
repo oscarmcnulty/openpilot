@@ -1,6 +1,7 @@
 import ctypes.util
 import glob
 import os
+import SCons.Errors
 from SCons.Script import Action, Value
 from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
 from openpilot.common.transformations.model import MEDMODEL_INPUT_SIZE, DM_INPUT_SIZE
@@ -41,6 +42,9 @@ taskset = 'taskset -c 0-7 ' if arch == 'comma_arm64' else ''
 
 def compile_model(onnx_path, pkl_path):
   onnx_path, target_pkl_path = File(onnx_path).abspath, File(pkl_path).abspath
+  with open(onnx_path, 'rb') as f:
+    if f.read(8) == b'version ':
+      raise SCons.Errors.UserError(f"{onnx_path} is a Git LFS pointer, fetch the LFS files first: ./tools/lfs.sh pull")
   cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_onnx.py" '
          f'"{onnx_path}" "{target_pkl_path}" --out-of-band --benchmark-runs 1')
   lenv.Command(

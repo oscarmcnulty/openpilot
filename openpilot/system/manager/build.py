@@ -2,6 +2,7 @@
 import sys
 import os
 import subprocess
+import time
 
 # NOTE: Do NOT import anything here that needs be built (e.g. params)
 from openpilot.common.basedir import BASEDIR
@@ -9,8 +10,42 @@ from openpilot.common.spinner import Spinner
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE, AGNOS
 
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1\n"
+
+
+def lfs_pointers() -> list[str]:
+  """LFS tracked files that are still pointers. A checkout by stock git-lfs leaves them all as pointers, since .lfsconfig
+  turns its downloads off: e.g. updating with the updater of a release from before the bucket LFS client."""
+  out = subprocess.run(["git", "ls-files", "-z", ":(attr:filter=lfs)"], cwd=BASEDIR, capture_output=True, check=False).stdout
+  pointers = []
+  for name in filter(None, out.decode(errors="surrogateescape").split("\0")):
+    path = os.path.join(BASEDIR, name)
+    try:
+      if os.path.getsize(path) < 1024:
+        with open(path, "rb") as f:
+          if f.read(len(LFS_POINTER)) == LFS_POINTER:
+            pointers.append(name)
+    except OSError:
+      pass
+  return pointers
+
+
+def pull_lfs(spinner: Spinner) -> None:
+  pointers = lfs_pointers()
+  lfs = os.path.join(BASEDIR, "tools/lfs.sh")
+  if not pointers or not os.path.isfile(lfs):
+    return
+  print(f"{len(pointers)} LFS files are pointers ({pointers[0]}, ...), pulling them")
+  spinner.update("downloading models")
+  for _ in range(3):
+    if subprocess.run([lfs, "pull"], cwd=BASEDIR, check=False).returncode == 0 and not lfs_pointers():
+      return
+    time.sleep(5)
+
+
 def build() -> None:
   spinner = Spinner()
+  pull_lfs(spinner)
   spinner.update_progress(0, 100)
 
   HARDWARE.set_power_save(False)
