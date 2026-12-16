@@ -1,12 +1,20 @@
+import hashlib
+import json
 import os
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
 import numpy as np
 import usb1
 
-from openpilot.selfdrive.modeld.remote_model import (RemotePolicyClient, RemotePolicyServer, RemoteModelError, FdLink, UsbLink,
-                                                     LinkTimeout, CHUNK, MSG_OK, MSG_HELLO, HEADER, MAGIC)
+from openpilot.selfdrive.modeld import big_onnx
+from openpilot.selfdrive.modeld.remote_model import (RemotePolicyClient, RemotePolicyServer, RemoteModelError, ModelUploadNeeded, FdLink,
+                                                     UsbLink, LinkTimeout, CHUNK, UPLOAD_CHUNK, PROTOCOL_VERSION, MSG_OK, MSG_HELLO,
+                                                     HEADER, MAGIC)
 
 INPUT_SHAPES = {'new_img': ((2, 6, 4, 8), np.dtype(np.uint8)), 'desire': ((1, 8), np.dtype(np.float32)),
                 'traffic_convention': ((1, 2), np.dtype(np.float32))}
@@ -162,6 +170,84 @@ class TestRemoteModel(unittest.TestCase):
     self.assertTrue(self.client.dead)
     with self.assertRaises(RemoteModelError):
       self.client.connect()
+
+
+class TestModelUpload(unittest.TestCase):
+  """The host gets the device's pinned big model onnx over the link."""
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.env = mock.patch.dict(os.environ, {'OPENPILOT_BIG_ONNX_CACHE': self.tmp.name})
+    self.env.start()
+    self.onnx = Path(self.tmp.name) / 'device.onnx'  # the device's copy, outside the host's cache names
+    self.onnx.write_bytes(os.urandom(2 * UPLOAD_CHUNK + 17))
+    self.model: dict[str, Any] = {'sha256': hashlib.sha256(self.onnx.read_bytes()).hexdigest(), 'size': self.onnx.stat().st_size}
+    self.server = RemotePolicyServer()
+    self.device_link, self.host_link = pipe_links()
+    self.start_server()
+
+  def start_server(self):
+    self.thread = threading.Thread(target=self.server.serve, args=(self.host_link,), daemon=True)
+    self.thread.start()
+
+  def client(self, model=None):
+    return RemotePolicyClient(link=self.device_link, run_timeout=2.0, setup_timeout=2.0, model=model or self.model)
+
+  def tearDown(self):
+    self.device_link.close()
+    self.host_link.close()
+    self.thread.join(2.0)
+    self.env.stop()
+    self.tmp.cleanup()
+
+  def test_upload_then_switch(self):
+    client = self.client()
+    with self.assertRaises(ModelUploadNeeded) as cm:
+      client.connect()
+    self.assertEqual(cm.exception.offset, 0)
+    client.upload(self.onnx, 0)
+    self.thread.join(2.0)
+    self.assertFalse(self.thread.is_alive())  # serve() returns so the host can compile it
+    self.assertEqual(self.server.want, self.model['sha256'])
+    self.assertEqual(big_onnx.cached_path(self.model['sha256']).read_bytes(), self.onnx.read_bytes())
+
+    # once compiled, the host serves the device that pins it
+    self.server.set_policy(StubPolicy(), self.model['sha256'])
+    self.start_server()
+    self.assertEqual(client.connect(), METADATA)
+
+  def test_upload_resumes(self):
+    part = big_onnx.partial_path(self.model['sha256'])
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(self.onnx.read_bytes()[:UPLOAD_CHUNK + 5])
+    client = self.client()
+    with self.assertRaises(ModelUploadNeeded) as cm:
+      client.connect()
+    self.assertEqual(cm.exception.offset, UPLOAD_CHUNK + 5)
+    client.upload(self.onnx, cm.exception.offset)
+    self.assertEqual(big_onnx.cached_path(self.model['sha256']).read_bytes(), self.onnx.read_bytes())
+
+  def test_corrupt_upload_rejected(self):
+    client = self.client(self.model | {'sha256': '0' * 64})
+    with self.assertRaises(ModelUploadNeeded):
+      client.connect()
+    with self.assertRaises(RemoteModelError):
+      client.upload(self.onnx, 0)
+    self.assertIsNone(self.server.want)
+    self.assertEqual(list(Path(self.tmp.name).glob('*.onnx*')), [self.onnx])
+
+  def test_cached_model_switches_without_upload(self):
+    self.server.set_policy(StubPolicy(), 'f' * 64)
+    big_onnx.cached_path(self.model['sha256']).write_bytes(self.onnx.read_bytes())
+    with self.assertRaises(RemoteModelError) as cm:
+      self.client().connect()
+    self.assertNotIsInstance(cm.exception, ModelUploadNeeded)
+    self.thread.join(2.0)
+    self.assertEqual(self.server.want, self.model['sha256'])
+
+  def test_no_model_and_no_pin(self):
+    hello = json.dumps({'version': PROTOCOL_VERSION, 'model': None}).encode()
+    with self.assertRaises(RemoteModelError):
+      self.server._dispatch(MSG_HELLO, hello)
 
 
 if __name__ == "__main__":

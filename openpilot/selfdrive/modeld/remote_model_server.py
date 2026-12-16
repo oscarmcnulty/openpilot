@@ -10,10 +10,16 @@ On the Mac, from the openpilot repo root with the venv active:
 Defaults to tinygrad's METAL backend with FLOAT16, TC_OPT=2, BEAM=1 / JITBEAM=3 kernel search and JIT=2 (no graph batching, which
 modeld's SConscript also uses on METAL); override any of them in the environment. The model is compiled from
 the onnx on every start, the same way tinygrad's examples/openpilot/compile_onnx.py builds the device pickles.
-The onnx is not in the repo since the eGPU model ships precompiled: fetch the one that matches the device's
-big_driving_tinygrad.pkl and pass it with --onnx. tinygrad keeps compiled kernels in
-its cache (~/Library/Caches/tinygrad on macOS), so only the first start pays for compilation and the
-search, which take several minutes. The warmup prints per-run timings, which doubles as the benchmark:
+
+The onnx is the one the device pins (selfdrive/modeld/big_onnx.py), and the device sends it: its HELLO names the
+pinned onnx's sha256, and when it isn't in this machine's cache (~/.cache/openpilot/big_driving_supercombo, the
+newest two are kept) the device drives that drive on the small model and uploads the onnx over the USB link. The
+server then compiles it and serves it from the next drive on. On start the server compiles the newest cached onnx,
+so it is ready when the device connects. `tools/lfs.sh pull` (run by `op setup`) also downloads the onnx this
+checkout pins from Hugging Face into the cache. --onnx serves the given file to any device instead.
+
+tinygrad keeps compiled kernels in its cache (~/Library/Caches/tinygrad on macOS), so only the first start
+with a new model pays for compilation and the search, which take several minutes. The warmup prints per-run timings, which doubles as the benchmark:
 the whole 20Hz budget is 50ms and the link takes a share of it.
 
 The server exits after --idle-timeout seconds without a device. With the launchd agent that is the
@@ -47,6 +53,7 @@ from tinygrad.dtype import _to_np_dtype
 from tinygrad.engine.jit import TinyJit
 from tinygrad.nn.onnx import OnnxRunner
 
+from openpilot.selfdrive.modeld.big_onnx import cache_dir, cached_path
 from openpilot.selfdrive.modeld.remote_model import RemotePolicyServer, UsbLink
 from openpilot.system.hardware.tici.remote_model_gadget import USB_VID, USB_PID, EP_IN, EP_OUT
 
@@ -130,16 +137,42 @@ def open_device(ctx: usb1.USBContext):
   return None
 
 
-def serve(onnx: str, idle_timeout: float) -> None:
+def newest_cached_onnx() -> Path | None:
+  try:
+    return max(cache_dir().glob('*.onnx'), key=lambda p: p.stat().st_mtime, default=None)
+  except OSError:
+    return None
+
+
+def load(server: RemotePolicyServer, onnx: Path, sha256: str | None) -> None:
+  server.set_policy(None)  # frees the old model first, two big models may not fit
+  st = time.perf_counter()
+  print(f"compiling {onnx} on {Device.DEFAULT} ...", flush=True)
+  policy = TinygradPolicy(str(onnx))
+  print(f"loaded in {time.perf_counter() - st:.1f}s, warming up", flush=True)
+  policy.warmup()
+  if sha256 is not None:
+    os.utime(onnx)  # newest is what the next start compiles, and what pruning keeps
+  server.set_policy(policy, sha256)
+  print(f"serving {onnx.name}", flush=True)
+
+
+def serve(onnx: str | None, idle_timeout: float) -> None:
   if sys.platform == 'darwin':  # no idle sleep while serving; caffeinate cannot stop a lid-close sleep
     subprocess.Popen(['caffeinate', '-dimsw', str(os.getpid())])
 
-  st = time.perf_counter()
-  print(f"compiling {onnx} on {Device.DEFAULT} ...", flush=True)
-  policy = TinygradPolicy(onnx)
-  print(f"loaded in {time.perf_counter() - st:.1f}s, warming up", flush=True)
-  policy.warmup()
-  server = RemotePolicyServer(policy)
+  server = RemotePolicyServer()
+  failed: set[str] = set()  # models that don't compile, not retried on every drive
+  if onnx is not None:
+    load(server, Path(onnx), None)
+  elif (newest := newest_cached_onnx()) is not None:
+    try:
+      load(server, newest, newest.stem)
+    except Exception as e:
+      print(f"failed to load {newest}: {e!r}", flush=True)
+      failed.add(newest.stem)
+  else:
+    print(f"no big model onnx in {cache_dir()} yet, the device sends the one it pins", flush=True)
 
   print(f"waiting for the device ({USB_VID:04x}:{USB_PID:04x}) on USB", flush=True)
   idle_since = time.monotonic()
@@ -156,7 +189,17 @@ def serve(onnx: str, idle_timeout: float) -> None:
       link = UsbLink(handle, EP_IN, EP_OUT)
       server.serve(link)
       link.close()
-      print("device disconnected", flush=True)
+      if (want := server.want) is not None:
+        server.want = None
+        if want not in failed:
+          print("device disconnected, switching to the model it pins", flush=True)
+          try:
+            load(server, cached_path(want), want)
+          except Exception as e:
+            print(f"failed to load {want}: {e!r}", flush=True)
+            failed.add(want)
+      else:
+        print("device disconnected", flush=True)
       idle_since = time.monotonic()
       time.sleep(0.5)
 
@@ -191,7 +234,7 @@ def install(action: str) -> None:
 def main():
   p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   p.add_argument('action', nargs='?', default='serve', choices=['serve', 'install', 'uninstall'])
-  p.add_argument('--onnx', default=str(Path(__file__).parent / 'models' / 'big_driving_supercombo.onnx'), help='the big driving model onnx')
+  p.add_argument('--onnx', help="serve this onnx to any device, instead of the one the device pins")
   p.add_argument('--idle-timeout', type=float, default=300, help='exit after this many seconds without a device, 0 waits forever')
   args = p.parse_args()
   if args.action == 'serve':

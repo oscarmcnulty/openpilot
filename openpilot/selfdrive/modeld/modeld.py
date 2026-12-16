@@ -44,7 +44,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, model_device, load_oob, wait_for_chestnut
-from openpilot.selfdrive.modeld.remote_model import RemotePolicyClient
+from openpilot.selfdrive.modeld.remote_model import RemotePolicyClient, ModelUploadNeeded, pinned_model, start_upload, upload_in_progress
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -314,7 +314,18 @@ def main(demo=False):
           deadline = time.monotonic() + BIG_MODEL_TIMEOUT
           while not usb_gadget_configured() and time.monotonic() < deadline:
             time.sleep(0.5)
-          m = ModelState(cam_w, cam_h, False, RemotePolicyClient())
+          if upload_in_progress():
+            raise RuntimeError("the big model onnx is still uploading to the remote host")
+          client = RemotePolicyClient(model=pinned_model())
+          try:
+            m = ModelState(cam_w, cam_h, False, client)
+          except ModelUploadNeeded:
+            # the host doesn't have the model this device pins: hand the link to the uploader and drive on the small
+            # model, the host compiles it once it has it and serves it from the next drive
+            client.close()
+            if start_upload():
+              cloudlog.warning("remote host needs the big model onnx, uploading it")
+            raise
         else:
           wait_for_chestnut()
           m = ModelState(cam_w, cam_h, True)
