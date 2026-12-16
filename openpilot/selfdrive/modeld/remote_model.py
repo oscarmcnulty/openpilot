@@ -104,6 +104,9 @@ class FdLink(Link):
     os.close(self.write_fd)
 
 
+LIBUSB_ERROR_TIMEOUT = -7
+
+
 class UsbLink(Link):
   """Host side: libusb bulk transfers to the gadget. Every libusb failure becomes a ConnectionError so the
   serve loop drops the link and reopens the device: a write times out when the device stopped reading
@@ -123,11 +126,12 @@ class UsbLink(Link):
   def read(self, n: int, header: bool = False) -> bytes:
     try:
       data = self.handle.bulkRead(self.ep_in, n, timeout=self.timeout_ms)
-    except usb1.USBErrorTimeout:
-      if header:
-        raise LinkTimeout() from None
-      raise ConnectionError("timeout mid-message") from None
     except usb1.USBError as e:
+      # usb1 builds its USBError subclasses at runtime, so match the libusb error code
+      if e.value == LIBUSB_ERROR_TIMEOUT:
+        if header:
+          raise LinkTimeout() from None
+        raise ConnectionError("timeout mid-message") from None
       raise ConnectionError(f"usb read failed: {e}") from e
     if len(data) != n:
       raise ConnectionError(f"short transfer {len(data)} of {n}")

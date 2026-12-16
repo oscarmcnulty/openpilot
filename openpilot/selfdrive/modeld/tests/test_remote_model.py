@@ -63,7 +63,7 @@ class FakeUsbHandle:
 
   def bulkRead(self, ep, n, timeout=0):
     if not self.reads:
-      raise usb1.USBErrorTimeout(-7)
+      raise usb1.USBError(-7)
     item = self.reads.pop(0)
     if isinstance(item, Exception):
       raise item
@@ -89,11 +89,11 @@ class TestUsbLinkErrors(unittest.TestCase):
       self.link.recv()
 
   def test_device_gone_closes_link(self):
-    for err in (usb1.USBErrorTimeout(-7), usb1.USBErrorNoDevice(-4)):
+    for err in (usb1.USBError(-7), usb1.USBError(-4)):
       self.handle.write_error = err
       with self.assertRaises(ConnectionError):
         self.link.send(MSG_OK, b'x')
-    self.handle.reads = [usb1.USBErrorIO(-1)]
+    self.handle.reads = [usb1.USBError(-1)]
     with self.assertRaises(ConnectionError):
       self.link.recv()
 
@@ -105,7 +105,7 @@ class TestUsbLinkErrors(unittest.TestCase):
   def test_serve_survives_dead_device(self):
     # device sends HELLO, then vanishes before the reply can be written: serve must return, not raise
     self.handle.reads = [HEADER.pack(MAGIC, MSG_HELLO, 2), b'{}']
-    self.handle.write_error = usb1.USBErrorTimeout(-7)
+    self.handle.write_error = usb1.USBError(-7)
     RemotePolicyServer(StubPolicy()).serve(self.link)
 
 
@@ -134,7 +134,7 @@ class TestRemoteModel(unittest.TestCase):
     inputs['tfm'] = np.eye(3, dtype=np.float32)  # inputs the host does not take are not sent
     out = self.client.run(inputs)
     self.assertEqual(out.dtype, np.float32)
-    self.assertTrue(out.flags.writeable)  # the parser modifies outputs in place
+    self.assertTrue(out.flags['WRITEABLE'])  # the parser modifies outputs in place
     np.testing.assert_allclose(out, [inputs['new_img'].sum(), 28, 1, 7, 1])
     self.assertEqual(self.client.run(inputs)[2], 2)
     self.client.connect()

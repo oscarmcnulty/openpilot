@@ -30,6 +30,7 @@ os.environ.setdefault('JITBEAM', '3')  # and harder for the per-frame kernels ca
 os.environ.setdefault('JIT', '2')      # METAL graph batching gives wrong outputs once input contents change, see modeld's SConscript
 
 import argparse
+import importlib
 import base64
 import pickle
 import plistlib
@@ -52,7 +53,7 @@ from openpilot.system.hardware.tici.remote_model_gadget import USB_VID, USB_PID,
 WARMUP_RUNS = 5
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'tinygrad_repo'))  # tinygrad's openpilot compile helpers, the SConscript puts it on PYTHONPATH too
-from examples.openpilot.compile_onnx import onnx_metadata
+onnx_metadata = importlib.import_module('examples.openpilot.compile_onnx').onnx_metadata  # a namespace package ty can't resolve
 LABEL = "ai.comma.openpilot.remote-model"
 PLIST = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 LOG = Path.home() / "Library" / "Logs" / "openpilot-remote-model.log"
