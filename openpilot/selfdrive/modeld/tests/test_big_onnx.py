@@ -101,6 +101,17 @@ class TestBigOnnx(unittest.TestCase):
     big_onnx.prune(keep=2)
     self.assertEqual(sorted(p.stem[0] for p in Path(self.tmp.name).glob('*.onnx')), ['1', '2'])
 
+  def test_host_keeps_previous_model(self):
+    with mock.patch('os.path.isfile', return_value=False):
+      self.assertEqual(big_onnx.models_kept(), big_onnx.HOST_MODELS_KEPT)
+    with mock.patch('os.path.isfile', side_effect=lambda path: path == '/AGNOS'):
+      self.assertEqual(big_onnx.models_kept(), 1)
+
+  def test_valid_sha256(self):
+    self.assertTrue(big_onnx.valid_sha256('0' * 64))
+    for bad in ('0' * 63, 'A' * 64, '../' + '0' * 61, None, 0):
+      self.assertFalse(big_onnx.valid_sha256(bad))
+
   def test_fetch_skipped_in_ci(self):
     with mock.patch.dict(os.environ, {'CI': '1'}), mock.patch.object(big_onnx, 'download') as download:
       self.assertEqual(big_onnx.fetch(), 0)

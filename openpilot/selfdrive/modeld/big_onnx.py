@@ -14,6 +14,7 @@ Stdlib only: tools/lfs.sh runs this by path, before openpilot is built.
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -23,11 +24,24 @@ from pathlib import Path
 PIN_PATH = Path(__file__).resolve().parent / 'models' / 'big_driving_onnx_pin.json'
 HF_URL = "https://huggingface.co"
 READ_CHUNK = 1 << 20
+HOST_MODELS_KEPT = 2  # a remote model host keeps the previous ONNX too, to fall back to; a device needs only its pin
+SHA256_RE = re.compile(r'[0-9a-f]{64}')
+
+
+def valid_sha256(sha256) -> bool:
+  """sha256 names files in the cache, so it must be a hash and nothing else."""
+  return isinstance(sha256, str) and SHA256_RE.fullmatch(sha256) is not None
+
+
+def models_kept() -> int:
+  return 1 if os.path.isfile('/AGNOS') else HOST_MODELS_KEPT
 
 
 def load_pin(path: Path = PIN_PATH) -> dict | None:
   try:
     pin = json.loads(path.read_text())
+    if not valid_sha256(pin['sha256']):
+      return None
     return {'repo': pin['repo'], 'revision': pin['revision'], 'path': pin['path'], 'sha256': pin['sha256'], 'size': int(pin['size'])}
   except (OSError, ValueError, KeyError):
     return None
@@ -132,7 +146,7 @@ def fetch() -> int:
     try:
       path = download(pin)
       os.utime(path)
-      prune(keep=1)
+      prune(keep=models_kept())
       return 0
     except (OSError, ValueError, urllib.error.URLError) as e:
       print(f"big_onnx: download failed ({e}), attempt {attempt + 1}/3", file=sys.stderr, flush=True)

@@ -162,15 +162,17 @@ def serve(onnx: str | None, idle_timeout: float) -> None:
     subprocess.Popen(['caffeinate', '-dimsw', str(os.getpid())])
 
   server = RemotePolicyServer()
-  failed: set[str] = set()  # models that don't compile, not retried on every drive
+  current: tuple[Path, str | None] | None = None  # the model being served, to fall back to when a switch fails
   if onnx is not None:
     load(server, Path(onnx), None)
+    current = (Path(onnx), None)
   elif (newest := newest_cached_onnx()) is not None:
     try:
       load(server, newest, newest.stem)
+      current = (newest, newest.stem)
     except Exception as e:
       print(f"failed to load {newest}: {e!r}", flush=True)
-      failed.add(newest.stem)
+      server.failed.add(newest.stem)
   else:
     print(f"no big model onnx in {cache_dir()} yet, the device sends the one it pins", flush=True)
 
@@ -191,13 +193,20 @@ def serve(onnx: str | None, idle_timeout: float) -> None:
       link.close()
       if (want := server.want) is not None:
         server.want = None
-        if want not in failed:
-          print("device disconnected, switching to the model it pins", flush=True)
-          try:
-            load(server, cached_path(want), want)
-          except Exception as e:
-            print(f"failed to load {want}: {e!r}", flush=True)
-            failed.add(want)
+        print("device disconnected, switching to the model it pins", flush=True)
+        try:
+          load(server, cached_path(want), want)
+          current = (cached_path(want), want)
+        except Exception as e:
+          # not retried, the device gets the previous model instead (its kernels are cached, so it loads fast)
+          print(f"failed to load {want}: {e!r}", flush=True)
+          server.failed.add(want)
+          if current is not None:
+            try:
+              load(server, *current)
+            except Exception as e:
+              print(f"failed to reload {current[0]}: {e!r}", flush=True)
+              current = None
       else:
         print("device disconnected", flush=True)
       idle_since = time.monotonic()

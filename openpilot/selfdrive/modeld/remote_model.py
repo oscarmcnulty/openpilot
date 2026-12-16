@@ -37,7 +37,7 @@ import numpy as np
 import usb1
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.big_onnx import load_pin, find_cached, partial_path, commit_partial, prune
+from openpilot.selfdrive.modeld.big_onnx import HOST_MODELS_KEPT, load_pin, find_cached, partial_path, commit_partial, prune, valid_sha256
 from openpilot.system.hardware.tici.remote_model_gadget import EP_IN_FILE, EP_OUT_FILE
 
 PROTOCOL_VERSION = 4
@@ -47,7 +47,6 @@ CHUNK = 64 * 1024
 UPLOAD_CHUNK = 1 << 20
 UPLOAD_TIMEOUT = 10.0  # per UPLOAD message
 UPLOAD_LOCK = Path('/tmp/remote_model_upload.lock')
-HOST_MODELS_KEPT = 2   # ONNXs the host keeps, ~750MB each
 
 MAGIC = b'OPRM'
 HEADER = struct.Struct('<4sBI')
@@ -328,10 +327,12 @@ class RemotePolicyServer:
 
   model_sha256 names the ONNX the policy was compiled from, None serves any device. Without a policy the server only
   takes uploads. When the device pins another ONNX the server sets `want` to its sha256, either right away when the
-  ONNX is in the cache or once the device uploaded it, and serve() returns so the caller can compile it.
+  ONNX is in the cache or once the device uploaded it, and serve() returns so the caller can compile it. The caller adds
+  the models that don't compile to `failed`: a device that pins one of those gets the loaded model, if there is one.
   """
   def __init__(self, policy=None, model_sha256: str | None = None):
     self.want: str | None = None
+    self.failed: set[str] = set()
     self.upload: dict | None = None  # {sha256, size} being received
     self.set_policy(policy, model_sha256)
 
@@ -367,12 +368,16 @@ class RemotePolicyServer:
       if hello.get('version') != PROTOCOL_VERSION:
         raise RemoteModelError(f"protocol version {hello.get('version')} != {PROTOCOL_VERSION}")
       model = hello.get('model')
-      if self.policy is not None and (model is None or self.model_sha256 is None or model['sha256'] == self.model_sha256):
+      if model is not None and not valid_sha256(model.get('sha256')):
+        raise RemoteModelError("bad model sha256 in HELLO")
+      if self.policy is not None and (model is None or self.model_sha256 is None or model['sha256'] in (self.model_sha256, *self.failed)):
         self.policy.reset()
         return MSG_OK, self.hello_reply
       if model is None:
         raise RemoteModelError("no model loaded and the device pins none")
-      sha256, size = str(model['sha256']), int(model['size'])
+      sha256, size = model['sha256'], int(model['size'])
+      if sha256 in self.failed:
+        raise RemoteModelError(f"big model {sha256[:12]} failed to compile on the host")
       if find_cached(sha256, size) is not None:
         self.want = sha256
         raise RemoteModelError(f"host is loading big model {sha256[:12]}, it serves from the next drive")

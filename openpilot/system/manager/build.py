@@ -37,8 +37,11 @@ def pull_lfs(spinner: Spinner) -> None:
     return
   print(f"{len(pointers)} LFS files are pointers ({pointers[0]}, ...), pulling them")
   spinner.update("downloading models")
+  # only the LFS files: the big model ONNX for a remote host is ~750MB and not needed to build or drive, and this runs at
+  # boot on any network. The updater fetches it, unless the network is metered
+  env = {**os.environ, "OPENPILOT_BIG_ONNX": "0"}
   for _ in range(3):
-    if subprocess.run([lfs, "pull"], cwd=BASEDIR, check=False).returncode == 0 and not lfs_pointers():
+    if subprocess.run([lfs, "pull"], cwd=BASEDIR, env=env, check=False).returncode == 0 and not lfs_pointers():
       return
     time.sleep(5)
 

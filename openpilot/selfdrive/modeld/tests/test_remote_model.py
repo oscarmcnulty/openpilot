@@ -244,6 +244,29 @@ class TestModelUpload(unittest.TestCase):
     self.thread.join(2.0)
     self.assertEqual(self.server.want, self.model['sha256'])
 
+  def test_bad_sha256_rejected(self):
+    for sha256 in ('../../escape', 'F' * 64, None, 64):
+      hello = json.dumps({'version': PROTOCOL_VERSION, 'model': {'sha256': sha256, 'size': 10}}).encode()
+      with self.assertRaises(RemoteModelError):
+        self.server._dispatch(MSG_HELLO, hello)
+    self.assertIsNone(self.server.upload)
+    self.assertEqual(list(Path(self.tmp.name).rglob('*')), [self.onnx])
+
+  def test_failed_model_gets_loaded_model(self):
+    # the pinned model didn't compile on the host: the device gets the model the host fell back to, not another switch
+    self.server.set_policy(StubPolicy(), 'f' * 64)
+    self.server.failed.add(self.model['sha256'])
+    big_onnx.cached_path(self.model['sha256']).write_bytes(self.onnx.read_bytes())
+    self.assertEqual(self.client().connect(), METADATA)
+    self.assertIsNone(self.server.want)
+
+  def test_failed_model_without_fallback(self):
+    self.server.failed.add(self.model['sha256'])
+    hello = json.dumps({'version': PROTOCOL_VERSION, 'model': self.model}).encode()
+    with self.assertRaisesRegex(RemoteModelError, 'failed to compile'):
+      self.server._dispatch(MSG_HELLO, hello)
+    self.assertIsNone(self.server.want)
+
   def test_no_model_and_no_pin(self):
     hello = json.dumps({'version': PROTOCOL_VERSION, 'model': None}).encode()
     with self.assertRaises(RemoteModelError):
